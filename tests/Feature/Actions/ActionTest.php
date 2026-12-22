@@ -211,6 +211,64 @@ it('withoutPreconditions() returns the same action for chaining', function () {
 });
 
 /*
+ | The opt-outs last for one call. A reused instance, such as a container
+ | singleton, must not carry an earlier caller's opt-out into the next call, and
+ | a call that is refused or throws ends its opt-out as well.
+ */
+
+it('drops the transaction for one call only, so the next call on the same action runs in a transaction', function () {
+    $levels = [];
+    $action = new FixtureAction(work: function () use (&$levels): string {
+        $levels[] = DB::transactionLevel();
+
+        return 'done';
+    });
+
+    $action->withoutTransaction()->execute(new FixtureActionData);
+    $action->execute(new FixtureActionData);
+
+    expect($levels)->toBe([0, 1]);
+});
+
+it('skips the preconditions for one call only, so the next call on the same action is gated again', function () {
+    $action = new FixtureAction([new StubPrecondition(new RuntimeException('Refused by fixture.'))]);
+
+    expect($action->withoutPreconditions()->execute(new FixtureActionData('skipped')))->toBe('skipped');
+    expect(fn () => $action->execute(new FixtureActionData))->toThrow(RuntimeException::class, 'Refused by fixture.');
+    expect($action->handled)->toBe(1);
+});
+
+it('drops the transaction for one call only when that call is refused', function () {
+    $refusals = 0;
+    $levels = [];
+    $refusingOnce = new StubPrecondition(effect: function () use (&$refusals): void {
+        if (++$refusals === 1) {
+            throw new RuntimeException('Refused once by fixture.');
+        }
+    });
+    $action = new FixtureAction([$refusingOnce], work: function () use (&$levels): string {
+        $levels[] = DB::transactionLevel();
+
+        return 'done';
+    });
+
+    expect(fn () => $action->withoutTransaction()->execute(new FixtureActionData))
+        ->toThrow(RuntimeException::class, 'Refused once by fixture.');
+    expect($action->execute(new FixtureActionData))->toBe('done');
+    expect($levels)->toBe([1]);
+});
+
+it('skips the preconditions for one call only when handle throws in that call', function () {
+    $action = new FixtureAction([new StubPrecondition(new RuntimeException('Refused by fixture.'))], work: function (): string {
+        throw new RuntimeException('boom');
+    });
+
+    expect(fn () => $action->withoutPreconditions()->execute(new FixtureActionData))->toThrow(RuntimeException::class, 'boom');
+    expect(fn () => $action->execute(new FixtureActionData))->toThrow(RuntimeException::class, 'Refused by fixture.');
+    expect($action->handled)->toBe(1);
+});
+
+/*
  | `make()` is sugar over the container, and the reason it exists rather than
  | `new` is that `new` bypasses any binding. These tests pin that difference:
  | the second one fails if make() is ever "simplified" to `new static`.

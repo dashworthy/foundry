@@ -308,7 +308,7 @@ class ChargeCard extends Action
 
 ### Deliberate opt-outs
 
-Both live on the call, not the class, and both should be rare.
+Both live on the call, not the class, and both should be rare. Each lasts for one call: the next call on the same instance, such as a container singleton, runs with its transaction and its preconditions again, even when the opted-out call was refused or threw.
 
 - `withoutTransaction()` drops the database transaction for one call. Reach for it only when `handle()` calls an external service mid-flight, or when a caught constraint violation must not abort a surrounding transaction: `PublishPost::make()->withoutTransaction()->execute($data)`.
 - `withoutPreconditions()` skips the precondition gate for one call — the mirror of `withoutTransaction()`. It skips every precondition, those an action runs inside its transaction included, and so any row lock they take. **Treat it as a red flag, not a convenience.** Preconditions are where a unit's authorization and state rules live, so skipping them in a request flow is a security bug. It exists only for a trusted caller that has already enforced the rules itself — a migration, a seeder, a maintenance command running as no one.

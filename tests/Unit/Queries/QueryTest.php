@@ -136,3 +136,13 @@ it('reads past a refusing precondition when the call opts out with withoutPrecon
         ->and($result->first()->name)->toBe('refuse')
         ->and($query->handleCalls)->toBe(1);
 });
+
+it('skips the preconditions for one get() only, so the next read on the same query is gated again', function () {
+    Widget::create(['name' => 'refuse']);
+
+    $query = new FixtureQuery;
+
+    expect($query->withoutPreconditions()->get(new FixtureQueryData('refuse')))->toHaveCount(1);
+    expect(fn () => $query->get(new FixtureQueryData('refuse')))->toThrow(RuntimeException::class, 'Refused by precondition.');
+    expect($query->handleCalls)->toBe(1);
+});

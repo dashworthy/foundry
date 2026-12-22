@@ -72,3 +72,10 @@ it('reports permits() true once withoutPreconditions() has turned the gate off',
 
     expect($refusing->withoutPreconditions()->permits(new FixtureActionData))->toBeTrue();
 });
+
+it('turns the gate back on after the one call withoutPreconditions() covers', function () {
+    $refusing = new FixtureAction([new StubPrecondition(new RuntimeException('Refused by fixture.'))]);
+
+    expect($refusing->withoutPreconditions()->permits(new FixtureActionData))->toBeTrue();
+    expect($refusing->permits(new FixtureActionData))->toBeFalse();
+});

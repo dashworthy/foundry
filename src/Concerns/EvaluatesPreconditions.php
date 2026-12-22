@@ -24,7 +24,7 @@ trait EvaluatesPreconditions
 {
     /**
      * Whether assert() runs the preconditions. A gate is the baseline for every
-     * unit; a call site drops it with withoutPreconditions().
+     * unit; a call site drops it for one call with withoutPreconditions().
      */
     private bool $evaluatesPreconditions = true;
 
@@ -47,7 +47,11 @@ trait EvaluatesPreconditions
     /**
      * Skip the preconditions for this one call, then run as usual:
      * `SomeAction::make()->withoutPreconditions()->execute($data)`. Like
-     * withoutTransaction(), the opt-out lives on the call, not the class.
+     * withoutTransaction(), the opt-out lives on the call, not the class. It
+     * lasts for one call: the next execute(), get(), permits() or assert() on
+     * the instance skips the gate and turns it back on, even when that call is
+     * refused or throws, so a reused instance, such as a container singleton,
+     * is gated again on the call after.
      *
      * It skips every precondition, those an action runs inside its transaction
      * (Action::assertsWithinTransaction()) included, and so any row lock they
@@ -69,13 +73,17 @@ trait EvaluatesPreconditions
      * Runs every precondition in order, stopping at the first that throws.
      * Whatever exception a precondition throws propagates unchanged — this
      * package neither wraps nor replaces it. A no-op when withoutPreconditions()
-     * has turned the gate off.
+     * has turned the gate off, and it turns the gate back on, as that opt-out
+     * covers one call.
      *
      * @param  TData  $data
      */
     public function assert(Data $data): void
     {
         if (! $this->evaluatesPreconditions) {
+            // withoutPreconditions() covers one call, and this is it.
+            $this->evaluatesPreconditions = true;
+
             return;
         }
 
@@ -85,8 +93,8 @@ trait EvaluatesPreconditions
     /**
      * Whether this unit would be permitted — for deciding if a control renders,
      * so the UI and the server cannot drift. Reports `true` unconditionally when
-     * withoutPreconditions() has turned the gate off, since there is then no rule
-     * left to refuse.
+     * withoutPreconditions() has turned the gate off for this call, since there
+     * is then no rule left to refuse; the gate is back on for the next call.
      *
      * @param  TData  $data
      */

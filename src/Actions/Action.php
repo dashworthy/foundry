@@ -51,8 +51,8 @@ abstract class Action
 
     /**
      * Whether execute() wraps handle() in a database transaction. A transaction
-     * is the baseline for every action; a call site drops it with
-     * withoutTransaction().
+     * is the baseline for every action; a call site drops it for one call with
+     * withoutTransaction(), and execute() turns it back on when that call ends.
      */
     private bool $withinTransaction = true;
 
@@ -65,7 +65,10 @@ abstract class Action
      * transaction open across a network round-trip is itself the bug — or when a
      * caught constraint violation must not abort a surrounding transaction. The
      * opt-out lives on the call, not the class, so it sits with the caller that
-     * set up the external work.
+     * set up the external work. It lasts for that one call: execute() turns the
+     * transaction back on when the call ends, whether it returns, is refused or
+     * throws, so a reused instance, such as a container singleton, runs its next
+     * call in a transaction.
      */
     public function withoutTransaction(): static
     {
@@ -130,27 +133,28 @@ abstract class Action
      */
     final public function execute(Data $data): mixed
     {
-        $assertsWithin = $this->withinTransaction && $this->assertsWithinTransaction();
-
-        if (! $assertsWithin) {
-            $this->assert($data);
-        }
-
-        // Set once handle() starts, so a refusal inside the transaction does
-        // not call rollback(): there is nothing of handle()'s to undo.
+        // Set once handle() starts, so a refusal, before or inside the
+        // transaction, does not call rollback(): there is nothing of handle()'s
+        // to undo.
         $handling = false;
 
-        $work = function () use ($data, $assertsWithin, &$handling): mixed {
-            if ($assertsWithin) {
+        try {
+            $assertsWithin = $this->withinTransaction && $this->assertsWithinTransaction();
+
+            if (! $assertsWithin) {
                 $this->assert($data);
             }
 
-            $handling = true;
+            $work = function () use ($data, $assertsWithin, &$handling): mixed {
+                if ($assertsWithin) {
+                    $this->assert($data);
+                }
 
-            return $this->handle($data);
-        };
+                $handling = true;
 
-        try {
+                return $this->handle($data);
+            };
+
             /** @var TReturn $returned */
             $returned = $this->withinTransaction ? DB::transaction($work) : $work();
         } catch (Throwable $e) {
@@ -163,6 +167,12 @@ abstract class Action
             }
 
             throw $e;
+        } finally {
+            // The opt-outs last for this one call. Turn them back on however
+            // it ended, so a reused instance, such as a container singleton,
+            // does not carry them into its next call.
+            $this->withinTransaction = true;
+            $this->evaluatesPreconditions = true;
         }
 
         return $returned;
