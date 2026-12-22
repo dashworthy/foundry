@@ -46,6 +46,14 @@ jobs:
           tools: composer:v2
           coverage: none
 
+      # dashworthy/pest-plugin-arch-rails requires Laravel 13, so Composer cannot
+      # install it beside Laravel 12. The Laravel 12 legs drop it and skip the Arch
+      # suite that uses it. That suite checks the package's source layout, which does
+      # not change with the Laravel version, and every Laravel 13 leg still runs it.
+      - name: Drop pest-plugin-arch-rails (Laravel 12)
+        if: matrix.laravel == '12.*'
+        run: composer remove --dev dashworthy/pest-plugin-arch-rails --no-update --no-interaction
+
       - name: Install dependencies
         run: |
           composer require "laravel/framework:${{ matrix.laravel }}" "orchestra/testbench:${{ matrix.testbench }}" --no-interaction --no-update
@@ -59,4 +67,11 @@ jobs:
         run: composer lint:check
 
       - name: Test Suite
+        if: matrix.laravel != '12.*'
         run: composer test:unit
+
+      # Pest is called through php rather than `composer test:unit -- ...`, so no
+      # shell, PowerShell on Windows included, has to pass `--` through to Composer.
+      - name: Test Suite (without the Arch suite)
+        if: matrix.laravel == '12.*'
+        run: php vendor/bin/pest --exclude-testsuite=Arch
