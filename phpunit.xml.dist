@@ -16,8 +16,14 @@
     backupStaticProperties="false"
 >
     <testsuites>
+        <!--
+            A <directory> rather than <file>tests/ArchTest.php</file>: PHPUnit passes a
+            <file> path on as written, with mixed separators on Windows, and Pest finds
+            no tests registered under that path, so the suite silently ran empty there.
+            A <directory> path is resolved with realpath(), as Pest expects.
+        -->
         <testsuite name="Arch">
-            <file>tests/ArchTest.php</file>
+            <directory suffix="ArchTest.php">tests</directory>
         </testsuite>
         <testsuite name="Feature">
             <directory>tests/Feature</directory>
