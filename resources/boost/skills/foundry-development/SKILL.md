@@ -53,7 +53,7 @@ Read the doc for each piece you are creating or changing before editing.
 
 | Working on | Read |
 | --- | --- |
-| The `{Name}Data` DTO — properties, normalising, immutability | [`references/data.md`](references/data.md) |
+| The `{Name}Data` DTO — properties, normalising, immutability, building it in a form request (`ProvidesData`) | [`references/data.md`](references/data.md) |
 | A `Precondition` — the pipe, ordering, sharing across sides, refusals | [`references/preconditions.md`](references/preconditions.md) |
 | An `Action` — `handle()`, transactions, `rollback()`, `withoutTransaction()`, faking | [`references/actions.md`](references/actions.md) |
 | A `Query` — building vs running the read, typing the model, faking | [`references/queries.md`](references/queries.md) |

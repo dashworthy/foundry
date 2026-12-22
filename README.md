@@ -184,6 +184,56 @@ $invitations = PendingInvitations::run(new PendingInvitationsData($email)); // C
 
 Keep the query about *which rows*: shaping them into whatever a page, export, or API needs is the caller's job.
 
+### Building data in a form request
+
+A form request that feeds a unit implements `ProvidesData` and turns its own input into the one `Data` that unit takes. `toData()` takes no arguments: the request already holds its validated input, its route parameters, and the authenticated user, so it reads them itself rather than having the controller hand them back. Here `RenamePostData` is shaped like `PublishPostData` above, plus a `string $title`:
+
+```php
+use Dashworthy\Foundry\Data\ProvidesData;
+use Illuminate\Foundation\Http\FormRequest;
+
+/**
+ * @implements ProvidesData<RenamePostData>
+ */
+final class RenamePostRequest extends FormRequest implements ProvidesData
+{
+    /**
+     * @return array<string, mixed>
+     */
+    public function rules(): array
+    {
+        return [
+            'title' => ['required', 'string', 'max:255'],
+        ];
+    }
+
+    public function toData(): RenamePostData
+    {
+        return new RenamePostData(
+            user: $this->user(),
+            post: $this->route('post'),
+            title: $this->validated('title'),
+        );
+    }
+}
+```
+
+The controller then only hands the `Data` on:
+
+```php
+final class RenamePostController
+{
+    public function __invoke(RenamePostRequest $request, Post $post): Post
+    {
+        return RenamePost::run($request->toData());
+    }
+}
+```
+
+`Post $post` stays in the signature although the body never reads it: implicit route model binding resolves only the parameters the controller's signature names, so without it `$this->route('post')` returns the raw key, not the model. Bind the parameter explicitly with `Route::model('post', Post::class)` and it can go.
+
+`@implements ProvidesData<RenamePostData>` tells PHPStan what `toData()` returns, even where the request is typed only by the contract. The native return type can narrow to `RenamePostData` as well — PHP allows narrowing a return type, unlike a parameter type.
+
 ### Handling refusals
 
 There is nothing to configure. A precondition throws whatever exception the application defines — a domain exception, a Laravel `AuthorizationException`, anything — and `assert()`/`execute()`/`get()`/`permits()` never touch it beyond letting it propagate (or, for `permits()`, catching it to answer `false`). Catch it wherever that decision belongs — typically the app's own exception handler:

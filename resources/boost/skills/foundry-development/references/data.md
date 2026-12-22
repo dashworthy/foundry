@@ -52,8 +52,40 @@ final readonly class PendingInvitationsData extends Data
 }
 ```
 
+## Build it in the form request
+
+A form request that feeds a unit implements `Dashworthy\Foundry\Data\ProvidesData` and
+builds the one `Data` the unit takes in `toData()`, from its own validated input and route
+parameters. `toData()` takes no arguments, so the controller only hands the result on:
+
+```php
+/**
+ * @implements ProvidesData<RenamePostData>
+ */
+final class RenamePostRequest extends FormRequest implements ProvidesData
+{
+    public function toData(): RenamePostData
+    {
+        return new RenamePostData(
+            user: $this->user(),
+            post: $this->route('post'),
+            title: $this->validated('title'),
+        );
+    }
+}
+
+// In the controller:
+return RenamePost::run($request->toData());
+```
+
+Keep the bound model (`Post $post`) in the controller's signature: implicit route model
+binding resolves only the parameters the controller names, so without it
+`$this->route('post')` is the raw key.
+
 ## Anti-patterns
 
+- Do not pass the request what it already holds — `toData($user)`, `toData($post)`. Read
+  route parameters with `$this->route()` and the actor with `$this->user()` instead.
 - Do not add business logic or query/persistence behavior to a `Data` class — it carries
   values; the `Action` or `Query` does the work.
 - Do not make it mutable (drop `readonly`) or add setters — the immutability is what lets
