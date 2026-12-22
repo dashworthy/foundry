@@ -140,7 +140,7 @@ $post = PublishPost::run(new PublishPostData($user, $post));
 $post = PublishPost::make()->execute(new PublishPostData($user, $post));
 ```
 
-`execute()` always does the same two things, in order, with no way for a subclass to reorder them: assert preconditions, then run `handle()` inside a transaction. Preconditions run in declaration order and the chain stops at the first that throws — whatever exception it throws propagates unchanged, before `handle()` ever runs.
+`execute()` always does the same two things, in order, with no way for a subclass to reorder them: assert preconditions, then run `handle()` inside a transaction. (An action can ask for its preconditions to run inside that transaction too, still before `handle()`: see [Checking inside the transaction](#checking-inside-the-transaction).) Preconditions run in declaration order and the chain stops at the first that throws — whatever exception it throws propagates unchanged, before `handle()` ever runs.
 
 The package does not dispatch events for you. If a side effect must not fire until the work commits, use Laravel's own tools: `ShouldQueueAfterCommit` on the notification or job, or a `DB::afterCommit()` call from inside `handle()`.
 
@@ -153,6 +153,31 @@ if (PublishPost::make()->permits($data)) {
 ```
 
 `permits()` runs the precondition chain and returns `false` if anything throws, `true` otherwise. It never runs `handle()`.
+
+### Checking inside the transaction
+
+By default the preconditions run before the transaction opens, so two calls that race can both pass a check before either writes. When a precondition reads the rows `handle()` then changes, and the rule only holds while those rows stay put, have the action run its preconditions inside its transaction instead:
+
+```php
+class UpdateMember extends Action
+{
+    protected function assertsWithinTransaction(): bool
+    {
+        return true;
+    }
+
+    protected function preconditions(): array
+    {
+        return [new IsMember]; // reads the member's row with lockForUpdate()
+    }
+
+    // handle() ...
+}
+```
+
+`execute()` then opens the transaction, runs the preconditions as its first step, and runs `handle()` after them. A `lockForUpdate()` read in a precondition keeps its lock until `handle()` commits, so a second call waits for the first and sees what it wrote. The preconditions still run once, in declaration order, before `handle()`. A refusal rolls the transaction back and propagates unchanged; `handle()` never ran, so `rollback()` is not called.
+
+It is a decision for the class, not the call, because whether a check must hold its rows is part of the rule it enforces. The call-site opt-outs still apply: with `withoutTransaction()` there is no transaction, so the preconditions run just before `handle()` and their locks end with their own statements; with `withoutPreconditions()` they do not run at all, so no lock is taken. `permits()` evaluates them outside any transaction, as it only decides whether a control shows.
 
 ### Defining and running a query
 
@@ -286,7 +311,7 @@ class ChargeCard extends Action
 Both live on the call, not the class, and both should be rare.
 
 - `withoutTransaction()` drops the database transaction for one call. Reach for it only when `handle()` calls an external service mid-flight, or when a caught constraint violation must not abort a surrounding transaction: `PublishPost::make()->withoutTransaction()->execute($data)`.
-- `withoutPreconditions()` skips the precondition gate for one call — the mirror of `withoutTransaction()`. **Treat it as a red flag, not a convenience.** Preconditions are where a unit's authorization and state rules live, so skipping them in a request flow is a security bug. It exists only for a trusted caller that has already enforced the rules itself — a migration, a seeder, a maintenance command running as no one.
+- `withoutPreconditions()` skips the precondition gate for one call — the mirror of `withoutTransaction()`. It skips every precondition, those an action runs inside its transaction included, and so any row lock they take. **Treat it as a red flag, not a convenience.** Preconditions are where a unit's authorization and state rules live, so skipping them in a request flow is a security bug. It exists only for a trusted caller that has already enforced the rules itself — a migration, a seeder, a maintenance command running as no one.
 
 ### Calling a unit from inside a transaction
 

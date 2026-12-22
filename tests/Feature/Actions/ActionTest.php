@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Dashworthy\Foundry\Actions\Action;
+use Dashworthy\Foundry\Tests\Fixtures\AssertsWithinTransactionAction;
 use Dashworthy\Foundry\Tests\Fixtures\FixtureAction;
 use Dashworthy\Foundry\Tests\Fixtures\FixtureActionData;
 use Dashworthy\Foundry\Tests\Fixtures\NestingAction;
@@ -299,4 +300,82 @@ it('lets the closure put preconditions back', function (): void {
         ->toThrow(RuntimeException::class, 'closure refusal');
 
     expect($refusing->evaluations)->toBe(1);
+});
+
+it('runs the preconditions before the transaction opens by default', function () {
+    $precondition = new StubPrecondition;
+
+    (new FixtureAction([$precondition]))->execute(new FixtureActionData);
+
+    expect($precondition->transactionLevels)->toBe([0]);
+});
+
+it('runs the preconditions once, inside the transaction and before handle, when the action asserts within it', function () {
+    $precondition = new StubPrecondition;
+    $action = new AssertsWithinTransactionAction([$precondition], work: function () use ($precondition): string {
+        expect($precondition->evaluations)->toBe(1);
+
+        return 'done';
+    });
+
+    expect($action->execute(new FixtureActionData))->toBe('done');
+    expect($precondition->transactionLevels)->toBe([1]);
+    expect($action->handled)->toBe(1);
+});
+
+it('rolls back the transaction on a refusal inside it, rethrowing the refusal unchanged without running handle or rollback', function () {
+    $refusal = new RuntimeException('Refused by fixture.');
+    $action = new AssertsWithinTransactionAction([
+        new StubPrecondition,
+        new StubPrecondition($refusal),
+    ]);
+
+    try {
+        $action->execute(new FixtureActionData);
+        $caught = null;
+    } catch (Throwable $e) {
+        $caught = $e;
+    }
+
+    expect($caught)->toBe($refusal);
+    expect($action->handled)->toBe(0);
+    expect($action->rolledBack)->toBe(0);
+    expect(DB::transactionLevel())->toBe(0);
+});
+
+it('still calls rollback when handle throws in an action that asserts within its transaction', function () {
+    $action = new AssertsWithinTransactionAction([new StubPrecondition], work: function (): string {
+        DB::table('widgets')->insert(['name' => 'doomed']);
+
+        throw new RuntimeException('boom');
+    });
+
+    expect(fn () => $action->execute(new FixtureActionData))->toThrow(RuntimeException::class, 'boom');
+    expect($action->rolledBack)->toBe(1);
+    expect(DB::table('widgets')->count())->toBe(0);
+});
+
+it('runs the preconditions with no transaction when the call opts out with withoutTransaction()', function () {
+    $precondition = new StubPrecondition;
+    $action = new AssertsWithinTransactionAction([$precondition]);
+
+    $action->withoutTransaction()->execute(new FixtureActionData);
+
+    expect($precondition->transactionLevels)->toBe([0]);
+    expect($action->handled)->toBe(1);
+});
+
+it('skips the preconditions inside the transaction too when the call opts out with withoutPreconditions()', function () {
+    $precondition = new StubPrecondition(new RuntimeException('Refused by fixture.'));
+    $action = new AssertsWithinTransactionAction([$precondition]);
+
+    expect($action->withoutPreconditions()->execute(new FixtureActionData('ran')))->toBe('ran');
+    expect($precondition->evaluations)->toBe(0);
+});
+
+it('answers permits() outside any transaction for an action that asserts within one', function () {
+    $precondition = new StubPrecondition;
+
+    expect((new AssertsWithinTransactionAction([$precondition]))->permits(new FixtureActionData))->toBeTrue();
+    expect($precondition->transactionLevels)->toBe([0]);
 });

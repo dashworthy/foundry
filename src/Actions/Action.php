@@ -94,9 +94,33 @@ abstract class Action
     }
 
     /**
+     * Whether execute() runs the preconditions inside the transaction, just
+     * before handle(), rather than before the transaction opens. Override to
+     * return `true` when a precondition reads the rows handle() then writes and
+     * must hold them: a `lockForUpdate()` read inside the transaction keeps its
+     * lock until handle() commits, so two calls that race take turns and the
+     * second sees what the first wrote. Read before the transaction opens, the
+     * same check would pass for both.
+     *
+     * It is the class's decision, not the call's, because whether a check must
+     * hold its rows is part of the rule it enforces. A refusal inside the
+     * transaction rolls it back and propagates unchanged; handle() never runs,
+     * so rollback() is not called. With withoutTransaction() there is no
+     * transaction to run them in, so they run just before handle(); with
+     * withoutPreconditions() they do not run at all. permits() still evaluates
+     * them outside any transaction, as it only decides whether a control shows.
+     */
+    protected function assertsWithinTransaction(): bool
+    {
+        return false;
+    }
+
+    /**
      * Assert, then run inside a transaction — in that order, with no way for
      * a subclass to reorder them. `final` because that immovability is the
-     * guarantee this class exists to provide. Nesting is supported: an inner
+     * guarantee this class exists to provide. An action whose
+     * assertsWithinTransaction() is true asserts as the transaction's first
+     * step instead, still before handle(). Nesting is supported: an inner
      * action's transaction becomes a savepoint inside the caller's.
      *
      * @param  TData  $data
@@ -106,18 +130,36 @@ abstract class Action
      */
     final public function execute(Data $data): mixed
     {
-        $this->assert($data);
+        $assertsWithin = $this->withinTransaction && $this->assertsWithinTransaction();
+
+        if (! $assertsWithin) {
+            $this->assert($data);
+        }
+
+        // Set once handle() starts, so a refusal inside the transaction does
+        // not call rollback(): there is nothing of handle()'s to undo.
+        $handling = false;
+
+        $work = function () use ($data, $assertsWithin, &$handling): mixed {
+            if ($assertsWithin) {
+                $this->assert($data);
+            }
+
+            $handling = true;
+
+            return $this->handle($data);
+        };
 
         try {
             /** @var TReturn $returned */
-            $returned = $this->withinTransaction
-                ? DB::transaction(fn (): mixed => $this->handle($data))
-                : $this->handle($data);
+            $returned = $this->withinTransaction ? DB::transaction($work) : $work();
         } catch (Throwable $e) {
-            try {
-                $this->rollback();
-            } catch (Throwable $rollbackException) {
-                report($rollbackException);
+            if ($handling) {
+                try {
+                    $this->rollback();
+                } catch (Throwable $rollbackException) {
+                    report($rollbackException);
+                }
             }
 
             throw $e;

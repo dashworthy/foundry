@@ -49,7 +49,9 @@ trait EvaluatesPreconditions
      * `SomeAction::make()->withoutPreconditions()->execute($data)`. Like
      * withoutTransaction(), the opt-out lives on the call, not the class.
      *
-     * Reach for this almost never. Preconditions are where a unit's
+     * It skips every precondition, those an action runs inside its transaction
+     * (Action::assertsWithinTransaction()) included, and so any row lock they
+     * take. Reach for this almost never. Preconditions are where a unit's
      * authorization and state rules live, so bypassing them runs the work for an
      * actor the rules would have refused. It exists only for a trusted caller
      * that has already enforced those rules itself — a data migration, a seeder,
