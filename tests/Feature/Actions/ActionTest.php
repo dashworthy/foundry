@@ -325,8 +325,9 @@ it('runs the preconditions once, inside the transaction and before handle, when 
 
 it('rolls back the transaction on a refusal inside it, rethrowing the refusal unchanged without running handle or rollback', function () {
     $refusal = new RuntimeException('Refused by fixture.');
+    $writer = new StubPrecondition(effect: fn () => DB::table('widgets')->insert(['name' => 'written before the refusal']));
     $action = new AssertsWithinTransactionAction([
-        new StubPrecondition,
+        $writer,
         new StubPrecondition($refusal),
     ]);
 
@@ -338,6 +339,8 @@ it('rolls back the transaction on a refusal inside it, rethrowing the refusal un
     }
 
     expect($caught)->toBe($refusal);
+    expect($writer->transactionLevels)->toBe([1]);
+    expect(DB::table('widgets')->count())->toBe(0);
     expect($action->handled)->toBe(0);
     expect($action->rolledBack)->toBe(0);
     expect(DB::transactionLevel())->toBe(0);

@@ -15,7 +15,9 @@ use Throwable;
  * throws a configured exception to simulate a refusal — standing in for
  * whatever exception an application's own precondition would throw. It records
  * the transaction level at each evaluation, so a test can tell whether it ran
- * inside the action's transaction or before it opened.
+ * inside the action's transaction or before it opened. An optional effect runs
+ * at each evaluation, before any refusal, so a test can write a row and then
+ * see whether the transaction kept it.
  */
 final class StubPrecondition implements Precondition
 {
@@ -24,12 +26,22 @@ final class StubPrecondition implements Precondition
     /** @var list<int> */
     public array $transactionLevels = [];
 
-    public function __construct(private readonly ?Throwable $refusal = null) {}
+    /**
+     * @param  (Closure(): mixed)|null  $effect
+     */
+    public function __construct(
+        private readonly ?Throwable $refusal = null,
+        private readonly ?Closure $effect = null,
+    ) {}
 
     public function handle(Data $data, Closure $next): mixed
     {
         $this->evaluations++;
         $this->transactionLevels[] = DB::transactionLevel();
+
+        if ($this->effect !== null) {
+            ($this->effect)();
+        }
 
         if ($this->refusal !== null) {
             throw $this->refusal;
