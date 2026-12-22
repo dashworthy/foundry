@@ -140,7 +140,7 @@ $post = PublishPost::run(new PublishPostData($user, $post));
 $post = PublishPost::make()->execute(new PublishPostData($user, $post));
 ```
 
-`execute()` always does the same two things, in order, with no way for a subclass to reorder them: assert preconditions, then run `handle()` inside a transaction. (An action can ask for its preconditions to run inside that transaction too, still before `handle()`: see [Checking inside the transaction](#checking-inside-the-transaction).) Preconditions run in declaration order and the chain stops at the first that throws — whatever exception it throws propagates unchanged, before `handle()` ever runs.
+`execute()` always asserts the preconditions before it runs `handle()`, and runs `handle()` inside a transaction; no subclass can change either. What a subclass can choose is where the assert falls: before the transaction opens, by default, or inside it as its first step, when `assertsWithinTransaction()` returns `true` (see [Checking inside the transaction](#checking-inside-the-transaction)). Preconditions run in declaration order and the chain stops at the first that throws — whatever exception it throws propagates unchanged, before `handle()` ever runs.
 
 The package does not dispatch events for you. If a side effect must not fire until the work commits, use Laravel's own tools: `ShouldQueueAfterCommit` on the notification or job, or a `DB::afterCommit()` call from inside `handle()`.
 
@@ -175,9 +175,15 @@ class UpdateMember extends Action
 }
 ```
 
-`execute()` then opens the transaction, runs the preconditions as its first step, and runs `handle()` after them. A `lockForUpdate()` read in a precondition keeps its lock until `handle()` commits, so a second call waits for the first and sees what it wrote. The preconditions still run once, in declaration order, before `handle()`. A refusal rolls the transaction back and propagates unchanged; `handle()` never ran, so `rollback()` is not called.
+`execute()` then opens the transaction, runs the preconditions as its first step, and runs `handle()` after them. A `lockForUpdate()` read in a precondition keeps its lock until the transaction commits, so a second call waits for the first and sees what it wrote. The preconditions still run once, in declaration order, before `handle()`. A refusal rolls the transaction back and propagates unchanged; `handle()` never ran, so `rollback()` is not called.
 
-It is a decision for the class, not the call, because whether a check must hold its rows is part of the rule it enforces. The call-site opt-outs still apply: with `withoutTransaction()` there is no transaction, so the preconditions run just before `handle()` and their locks end with their own statements; with `withoutPreconditions()` they do not run at all, so no lock is taken. `permits()` evaluates them outside any transaction, as it only decides whether a control shows.
+It is a decision for the class, not the call, because whether a check must hold its rows is part of the rule it enforces. The call-site opt-outs still apply: with `withoutTransaction()` the action opens no transaction, so the preconditions run just before `handle()`; with `withoutPreconditions()` they do not run at all, so no lock is taken. `permits()` evaluates them outside the action's transaction, as it only decides whether a control shows.
+
+What the transaction covers, and what it does not:
+
+- **Only reads on the default connection.** `execute()` opens the transaction with `DB::transaction()`, which uses the default connection. A precondition that reads through another connection, such as a model whose `$connection` names one, reads outside the transaction, and its lock ends with its own statement.
+- **Inside a transaction the caller already opened, locks last until the caller commits.** Every read there joins the caller's transaction, so the locks that `permits()` takes, and those the preconditions take under `withoutTransaction()`, are held until the caller commits. Outside a caller's transaction, they end with their own statements.
+- **On a nested call, a lock wait timeout or deadlock comes out as Laravel's `DeadlockException`, not unchanged.** Inside a caller's transaction the action's own is a savepoint. When a read inside it times out waiting for a lock or deadlocks, Laravel's `ManagesTransactions` rolls back to the savepoint and throws `Illuminate\Database\DeadlockException`, with the original as its previous exception. At the top level the original propagates unchanged.
 
 ### Defining and running a query
 

@@ -9,6 +9,7 @@ use Dashworthy\Foundry\Tests\Fixtures\FixtureActionData;
 use Dashworthy\Foundry\Tests\Fixtures\NestingAction;
 use Dashworthy\Foundry\Tests\Fixtures\RefusingAction;
 use Dashworthy\Foundry\Tests\Fixtures\StubPrecondition;
+use Illuminate\Database\DeadlockException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Exceptions;
@@ -439,4 +440,62 @@ it('answers permits() outside any transaction for an action that asserts within 
 
     expect((new AssertsWithinTransactionAction([$precondition]))->permits(new FixtureActionData))->toBeTrue();
     expect($precondition->transactionLevels)->toBe([0]);
+});
+
+/*
+ | What the transaction does and does not cover, as the README and the
+ | assertsWithinTransaction() docblock say. Each test below failed when written
+ | as the older docs put it.
+ */
+
+it('opens its transaction on the default connection only, so a precondition reading another connection reads outside it', function () {
+    config(['database.connections.second' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']]);
+
+    $levels = [];
+    $action = new AssertsWithinTransactionAction([new StubPrecondition(effect: function () use (&$levels): void {
+        $levels[] = ['default' => DB::transactionLevel(), 'second' => DB::connection('second')->transactionLevel()];
+    })]);
+
+    $action->execute(new FixtureActionData);
+
+    expect($levels)->toBe([['default' => 1, 'second' => 0]]);
+});
+
+it('runs permits() inside a transaction the caller already opened, so its locks last until the caller commits', function () {
+    $precondition = new StubPrecondition;
+
+    DB::transaction(fn () => (new AssertsWithinTransactionAction([$precondition]))->permits(new FixtureActionData));
+
+    expect($precondition->transactionLevels)->toBe([1]);
+});
+
+it('runs the preconditions inside a transaction the caller already opened when the call opts out with withoutTransaction()', function () {
+    $precondition = new StubPrecondition;
+
+    DB::transaction(fn () => (new AssertsWithinTransactionAction([$precondition]))->withoutTransaction()->execute(new FixtureActionData));
+
+    expect($precondition->transactionLevels)->toBe([1]);
+});
+
+it('rethrows a lock wait timeout inside the transaction unchanged, but as a DeadlockException on a nested call', function () {
+    $timeout = new PDOException('SQLSTATE[HY000]: General error: 1205 Lock wait timeout exceeded; try restarting transaction');
+    $action = new AssertsWithinTransactionAction([new StubPrecondition($timeout)]);
+
+    $caught = function (Closure $call): ?Throwable {
+        try {
+            $call();
+        } catch (Throwable $e) {
+            return $e;
+        }
+
+        return null;
+    };
+
+    expect($caught(fn () => $action->execute(new FixtureActionData)))->toBe($timeout);
+
+    $nested = $caught(fn () => DB::transaction(fn () => $action->execute(new FixtureActionData)));
+
+    expect($nested)->toBeInstanceOf(DeadlockException::class)
+        ->and($nested?->getPrevious())->toBe($timeout);
+    expect(DB::transactionLevel())->toBe(0);
 });
