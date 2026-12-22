@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Dashworthy\Foundry\Actions\Action;
 use Dashworthy\Foundry\Data\Data;
+use Dashworthy\Foundry\Data\ProvidesData;
 use Dashworthy\Foundry\FoundryServiceProvider;
 use Dashworthy\Foundry\Preconditions\Precondition;
 use Dashworthy\Foundry\Queries\Query;
@@ -62,6 +63,12 @@ it('has every action and query declaring the handle() the base class calls', fun
     'queries' => [Query::class],
 ]);
 
+/*
+ | The Data directory holds the Data piece: the Data base and the ProvidesData
+ | contract a form request implements to build one. The contract is named
+ | exactly rather than by is_a(), which would also approve its implementors —
+ | form requests, which belong to the application, not here.
+ */
 arch('every source class keeps to an approved directory')
     ->expect('Dashworthy\Foundry')
     ->toUseApprovedDirectories(
@@ -69,7 +76,8 @@ arch('every source class keeps to an approved directory')
             'Actions' => Action::class,
             'Concerns',
             'Console' => Command::class,
-            'Data' => Data::class,
+            'Data' => fn (string $class): bool => is_a($class, Data::class, true)
+                || $class === ProvidesData::class,
             'Domains',
             'Preconditions' => Precondition::class,
             'Queries' => Query::class,
