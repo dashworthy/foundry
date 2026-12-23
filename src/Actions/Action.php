@@ -51,8 +51,8 @@ abstract class Action
 
     /**
      * Whether execute() wraps handle() in a database transaction. A transaction
-     * is the baseline for every action; a call site drops it with
-     * withoutTransaction().
+     * is the baseline for every action; a call site drops it for one call with
+     * withoutTransaction(), and execute() turns it back on when that call ends.
      */
     private bool $withinTransaction = true;
 
@@ -65,7 +65,10 @@ abstract class Action
      * transaction open across a network round-trip is itself the bug — or when a
      * caught constraint violation must not abort a surrounding transaction. The
      * opt-out lives on the call, not the class, so it sits with the caller that
-     * set up the external work.
+     * set up the external work. It lasts for that one call: execute() turns the
+     * transaction back on when the call ends, whether it returns, is refused or
+     * throws, so a reused instance, such as a container singleton, runs its next
+     * call in a transaction.
      */
     public function withoutTransaction(): static
     {
@@ -94,10 +97,55 @@ abstract class Action
     }
 
     /**
-     * Assert, then run inside a transaction — in that order, with no way for
-     * a subclass to reorder them. `final` because that immovability is the
-     * guarantee this class exists to provide. Nesting is supported: an inner
-     * action's transaction becomes a savepoint inside the caller's.
+     * Whether execute() runs the preconditions inside the transaction, just
+     * before handle(), rather than before the transaction opens. Override to
+     * return `true` when a precondition reads the rows handle() then writes and
+     * must hold them: a `lockForUpdate()` read inside the transaction keeps its
+     * lock until the transaction commits, so two calls that race take turns and
+     * the second sees what the first wrote. Read before the transaction opens,
+     * the same check would pass for both.
+     *
+     * It is the class's decision, not the call's, because whether a check must
+     * hold its rows is part of the rule it enforces. A refusal inside the
+     * transaction rolls it back and propagates unchanged; handle() never runs,
+     * so rollback() is not called. With withoutTransaction() the action opens
+     * no transaction, so the preconditions run just before handle(); with
+     * withoutPreconditions() they do not run at all. permits() evaluates them
+     * outside the action's transaction, as it only decides whether a control
+     * shows.
+     *
+     * What the transaction covers, and what it does not:
+     *
+     * - Only reads on the default connection. execute() opens the transaction
+     *   with DB::transaction(), which uses the default connection, so a
+     *   precondition that reads through another connection reads outside it,
+     *   and its lock ends with its own statement.
+     * - Inside a transaction the caller already opened, every read joins the
+     *   caller's transaction. The locks that permits() takes, and those the
+     *   preconditions take under withoutTransaction(), then last until the
+     *   caller commits. Outside one, they end with their own statements.
+     * - On a nested call the action's transaction is a savepoint in the
+     *   caller's. A lock wait timeout or deadlock inside it then comes out as
+     *   Laravel's Illuminate\Database\DeadlockException, with the original as
+     *   its previous exception, not unchanged: Laravel's ManagesTransactions
+     *   rolls back to the savepoint and wraps it. At the top level the
+     *   original propagates unchanged.
+     */
+    protected function assertsWithinTransaction(): bool
+    {
+        return false;
+    }
+
+    /**
+     * Assert the preconditions, then run handle() inside a transaction. No
+     * subclass can run handle() before the assert or outside the transaction;
+     * `final` because that is the guarantee this class exists to provide. A
+     * subclass chooses only where the assert falls: before the transaction
+     * opens by default, or, when assertsWithinTransaction() returns true,
+     * inside it as its first step, still before handle(). The call-site
+     * opt-outs, withoutTransaction() and withoutPreconditions(), last for this
+     * one call. Nesting is supported: an inner action's transaction becomes a
+     * savepoint inside the caller's.
      *
      * @param  TData  $data
      * @return TReturn
@@ -106,21 +154,46 @@ abstract class Action
      */
     final public function execute(Data $data): mixed
     {
-        $this->assert($data);
+        // Set once handle() starts, so a refusal, before or inside the
+        // transaction, does not call rollback(): there is nothing of handle()'s
+        // to undo.
+        $handling = false;
 
         try {
+            $assertsWithin = $this->withinTransaction && $this->assertsWithinTransaction();
+
+            if (! $assertsWithin) {
+                $this->assert($data);
+            }
+
+            $work = function () use ($data, $assertsWithin, &$handling): mixed {
+                if ($assertsWithin) {
+                    $this->assert($data);
+                }
+
+                $handling = true;
+
+                return $this->handle($data);
+            };
+
             /** @var TReturn $returned */
-            $returned = $this->withinTransaction
-                ? DB::transaction(fn (): mixed => $this->handle($data))
-                : $this->handle($data);
+            $returned = $this->withinTransaction ? DB::transaction($work) : $work();
         } catch (Throwable $e) {
-            try {
-                $this->rollback();
-            } catch (Throwable $rollbackException) {
-                report($rollbackException);
+            if ($handling) {
+                try {
+                    $this->rollback();
+                } catch (Throwable $rollbackException) {
+                    report($rollbackException);
+                }
             }
 
             throw $e;
+        } finally {
+            // The opt-outs last for this one call. Turn them back on however
+            // it ended, so a reused instance, such as a container singleton,
+            // does not carry them into its next call.
+            $this->withinTransaction = true;
+            $this->evaluatesPreconditions = true;
         }
 
         return $returned;

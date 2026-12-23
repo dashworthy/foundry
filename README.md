@@ -140,7 +140,7 @@ $post = PublishPost::run(new PublishPostData($user, $post));
 $post = PublishPost::make()->execute(new PublishPostData($user, $post));
 ```
 
-`execute()` always does the same two things, in order, with no way for a subclass to reorder them: assert preconditions, then run `handle()` inside a transaction. Preconditions run in declaration order and the chain stops at the first that throws — whatever exception it throws propagates unchanged, before `handle()` ever runs.
+`execute()` always asserts the preconditions before it runs `handle()`, and runs `handle()` inside a transaction; no subclass can change either. What a subclass can choose is where the assert falls: before the transaction opens, by default, or inside it as its first step, when `assertsWithinTransaction()` returns `true` (see [Checking inside the transaction](#checking-inside-the-transaction)). Preconditions run in declaration order and the chain stops at the first that throws — whatever exception it throws propagates unchanged, before `handle()` ever runs.
 
 The package does not dispatch events for you. If a side effect must not fire until the work commits, use Laravel's own tools: `ShouldQueueAfterCommit` on the notification or job, or a `DB::afterCommit()` call from inside `handle()`.
 
@@ -153,6 +153,37 @@ if (PublishPost::make()->permits($data)) {
 ```
 
 `permits()` runs the precondition chain and returns `false` if anything throws, `true` otherwise. It never runs `handle()`.
+
+### Checking inside the transaction
+
+By default the preconditions run before the transaction opens, so two calls that race can both pass a check before either writes. When a precondition reads the rows `handle()` then changes, and the rule only holds while those rows stay put, have the action run its preconditions inside its transaction instead:
+
+```php
+class UpdateMember extends Action
+{
+    protected function assertsWithinTransaction(): bool
+    {
+        return true;
+    }
+
+    protected function preconditions(): array
+    {
+        return [new IsMember]; // reads the member's row with lockForUpdate()
+    }
+
+    // handle() ...
+}
+```
+
+`execute()` then opens the transaction, runs the preconditions as its first step, and runs `handle()` after them. A `lockForUpdate()` read in a precondition keeps its lock until the transaction commits, so a second call waits for the first and sees what it wrote. The preconditions still run once, in declaration order, before `handle()`. A refusal rolls the transaction back and propagates unchanged; `handle()` never ran, so `rollback()` is not called.
+
+It is a decision for the class, not the call, because whether a check must hold its rows is part of the rule it enforces. The call-site opt-outs still apply: with `withoutTransaction()` the action opens no transaction, so the preconditions run just before `handle()`; with `withoutPreconditions()` they do not run at all, so no lock is taken. `permits()` evaluates them outside the action's transaction, as it only decides whether a control shows.
+
+What the transaction covers, and what it does not:
+
+- **Only reads on the default connection.** `execute()` opens the transaction with `DB::transaction()`, which uses the default connection. A precondition that reads through another connection, such as a model whose `$connection` names one, reads outside the transaction, and its lock ends with its own statement.
+- **Inside a transaction the caller already opened, locks last until the caller commits.** Every read there joins the caller's transaction, so the locks that `permits()` takes, and those the preconditions take under `withoutTransaction()`, are held until the caller commits. Outside a caller's transaction, they end with their own statements.
+- **On a nested call, a lock wait timeout or deadlock comes out as Laravel's `DeadlockException`, not unchanged.** Inside a caller's transaction the action's own is a savepoint. When a read inside it times out waiting for a lock or deadlocks, Laravel's `ManagesTransactions` rolls back to the savepoint and throws `Illuminate\Database\DeadlockException`, with the original as its previous exception. At the top level the original propagates unchanged.
 
 ### Defining and running a query
 
@@ -283,10 +314,10 @@ class ChargeCard extends Action
 
 ### Deliberate opt-outs
 
-Both live on the call, not the class, and both should be rare.
+Both live on the call, not the class, and both should be rare. Each lasts for one call: the next call on the same instance, such as a container singleton, runs with its transaction and its preconditions again, even when the opted-out call was refused or threw.
 
 - `withoutTransaction()` drops the database transaction for one call. Reach for it only when `handle()` calls an external service mid-flight, or when a caught constraint violation must not abort a surrounding transaction: `PublishPost::make()->withoutTransaction()->execute($data)`.
-- `withoutPreconditions()` skips the precondition gate for one call — the mirror of `withoutTransaction()`. **Treat it as a red flag, not a convenience.** Preconditions are where a unit's authorization and state rules live, so skipping them in a request flow is a security bug. It exists only for a trusted caller that has already enforced the rules itself — a migration, a seeder, a maintenance command running as no one.
+- `withoutPreconditions()` skips the precondition gate for one call — the mirror of `withoutTransaction()`. It skips every precondition, those an action runs inside its transaction included, and so any row lock they take. **Treat it as a red flag, not a convenience.** Preconditions are where a unit's authorization and state rules live, so skipping them in a request flow is a security bug. It exists only for a trusted caller that has already enforced the rules itself — a migration, a seeder, a maintenance command running as no one.
 
 ### Calling a unit from inside a transaction
 
